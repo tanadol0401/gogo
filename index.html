@@ -110,7 +110,7 @@
     <div class="row">
       <input type="text" id="cloud-name" placeholder="Cloud name เช่น wwgvkgmd" />
       <input type="text" id="folder-name" placeholder="โฟลเดอร์ เช่น esp32_daily" />
-      <button onclick="loadGallery()"><i class="ti ti-refresh" aria-hidden="true"></i> โหลด</button>
+      <button id="load-btn" onclick="loadGallery()"><i class="ti ti-refresh" aria-hidden="true"></i> โหลด</button>
     </div>
     <div class="meta-row">
       <div id="saved-badge"><i class="ti ti-device-floppy" aria-hidden="true"></i> จำการตั้งค่านี้ไว้แล้ว</div>
@@ -203,5 +203,180 @@ function formatDate(d) {
 
 function buildUrl(dateStr, bust) {
   const base = `https://res.cloudinary.com/${cfg.cloud}/image/upload/${cfg.folder}/${dateStr}.jpg`;
-  return bust ? ${base}?t=${Date.now()} : base;
+  return bust ? `${base}?t=${Date.now()}` : base;
 }
+
+// เช็คว่ารูปของวันที่นี้มีอยู่จริงไหม โดยลองโหลดผ่าน Image object
+function testImage(url, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) { done = true; resolve(false); }
+    }, timeoutMs);
+    img.onload = () => {
+      if (!done) { done = true; clearTimeout(timer); resolve(true); }
+    };
+    img.onerror = () => {
+      if (!done) { done = true; clearTimeout(timer); resolve(false); }
+    };
+    img.src = url;
+  });
+}
+
+function showError(msg) {
+  const el = document.getElementById('error-msg');
+  if (!msg) { el.style.display = 'none'; el.textContent = ''; return; }
+  el.textContent = msg;
+  el.style.display = 'block';
+}
+
+async function loadGallery() {
+  const cloud = document.getElementById('cloud-name').value.trim();
+  const folder = document.getElementById('folder-name').value.trim() || 'esp32_daily';
+  showError('');
+
+  if (!cloud) {
+    showError('กรุณากรอก Cloud name ก่อนโหลดรูปภาพ');
+    return;
+  }
+
+  cfg = { cloud, folder };
+  localStorage.setItem(CLOUD_KEY, cloud);
+  localStorage.setItem(FOLDER_KEY, folder);
+  showSavedUI(true);
+
+  const loadBtn = document.getElementById('load-btn');
+  loadBtn.disabled = true;
+  document.getElementById('status').style.display = 'block';
+  document.getElementById('status').textContent = 'กำลังค้นหารูปภาพย้อนหลัง...';
+  document.getElementById('viewer').style.display = 'none';
+  stopAutoRefresh();
+
+  // สแกนย้อนหลัง SCAN_DAYS วัน หาว่าวันไหนมีรูปอยู่จริงบ้าง
+  const today = new Date();
+  const checks = [];
+  for (let i = 0; i < SCAN_DAYS; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const dateStr = formatDate(d);
+    checks.push(
+      testImage(buildUrl(dateStr, false)).then(exists => exists ? { date: dateStr, url: buildUrl(dateStr, false) } : null)
+    );
+  }
+
+  const results = await Promise.all(checks);
+  rows = results.filter(Boolean); // เรียงจากล่าสุด -> เก่าสุดอยู่แล้ว เพราะ i ไล่จาก 0
+
+  loadBtn.disabled = false;
+
+  if (rows.length === 0) {
+    document.getElementById('status').textContent = 'ไม่พบรูปภาพในช่วง ' + SCAN_DAYS + ' วันที่ผ่านมา ลองตรวจสอบ Cloud name และชื่อโฟลเดอร์อีกครั้ง';
+    return;
+  }
+
+  document.getElementById('status').style.display = 'none';
+  document.getElementById('viewer').style.display = 'block';
+  current = 0;
+  render();
+  startAutoRefresh();
+}
+
+function render() {
+  if (rows.length === 0) return;
+  const row = rows[current];
+  document.getElementById('main-img').src = row.url;
+  document.getElementById('display-time').textContent = row.date;
+  document.getElementById('display-index').textContent = `${current + 1} / ${rows.length}`;
+
+  document.getElementById('prev-btn').disabled = current >= rows.length - 1; // ก่อนหน้า = เก่ากว่า
+  document.getElementById('next-btn').disabled = current <= 0;               // ถัดไป = ใหม่กว่า
+
+  renderThumbs();
+}
+
+function renderThumbs() {
+  const grid = document.getElementById('thumb-grid');
+  grid.innerHTML = '';
+  rows.forEach((row, idx) => {
+    const img = document.createElement('img');
+    img.className = 'thumb' + (idx === current ? ' active' : '');
+    img.src = row.url;
+    img.alt = row.date;
+    img.title = row.date;
+    img.onclick = () => { current = idx; render(); };
+    grid.appendChild(img);
+  });
+}
+
+function navigate(dir) {
+  // dir = -1 คือ "ก่อนหน้า" (รูปเก่ากว่า, index สูงขึ้น)
+  // dir = +1 คือ "ถัดไป" (รูปใหม่กว่า, index ต่ำลง)
+  const newIndex = current - dir;
+  if (newIndex < 0 || newIndex >= rows.length) return;
+  current = newIndex;
+  render();
+}
+
+async function refreshNow() {
+  const refreshBtn = document.getElementById('refresh-now-btn');
+  refreshBtn.disabled = true;
+
+  const todayStr = formatDate(new Date());
+  const exists = await testImage(buildUrl(todayStr, true));
+
+  if (exists) {
+    const alreadyHave = rows.some(r => r.date === todayStr);
+    if (!alreadyHave) {
+      rows.unshift({ date: todayStr, url: buildUrl(todayStr, true) });
+      current = 0;
+      render();
+      const badge = document.getElementById('new-badge');
+      badge.style.display = 'block';
+      setTimeout(() => { badge.style.display = 'none'; }, 4000);
+    }
+  }
+
+  refreshBtn.disabled = false;
+  resetCountdown();
+}
+
+function startAutoRefresh() {
+  document.getElementById('live-dot').classList.add('on');
+  document.getElementById('countdown-wrap').classList.add('on');
+  resetCountdown();
+}
+
+function stopAutoRefresh() {
+  document.getElementById('live-dot').classList.remove('on');
+  document.getElementById('countdown-wrap').classList.remove('on');
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function resetCountdown() {
+  if (countdownTimer) clearInterval(countdownTimer);
+  countdownLeft = REFRESH_SEC;
+  updateCountdownUI();
+  countdownTimer = setInterval(() => {
+    countdownLeft--;
+    if (countdownLeft <= 0) {
+      refreshNow();
+      return;
+    }
+    updateCountdownUI();
+  }, 1000);
+}
+
+function updateCountdownUI() {
+  const pct = Math.max(0, Math.min(100, (countdownLeft / REFRESH_SEC) * 100));
+  document.getElementById('countdown-bar').style.width = pct + '%';
+  const h = Math.floor(countdownLeft / 3600);
+  const m = Math.floor((countdownLeft % 3600) / 60);
+  document.getElementById('countdown-label').textContent = `ตรวจรูปใหม่ในอีก ${h} ชม. ${m} นาที`;
+}
+</script>
+</body>
+</html>
