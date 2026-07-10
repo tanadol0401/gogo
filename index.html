@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Image Viewer — ESP32 Daily Camera (Cloudinary)</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #ffffff; --bg2: #f5f5f3; --bg3: #efefed;
+      --text: #1a1a18; --text2: #6b6b67;
+      --border: rgba(0,0,0,0.12); --border2: rgba(0,0,0,0.22);
+      --accent: #378ADD; --danger: #c0392b; --success: #1a7a4a;
+      --r: 8px; --rl: 12px; --font: system-ui,-apple-system,sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1e1e1c; --bg2: #2a2a28; --bg3: #333330;
+        --text: #f0efe8; --text2: #9a9a94;
+        --border: rgba(255,255,255,0.10); --border2: rgba(255,255,255,0.20);
+        --accent: #5ba3e8; --danger: #e05c5c; --success: #3dba78;
+      }
+    }
+    body { font-family: var(--font); background: var(--bg3); color: var(--text); min-height: 100vh; padding: 2rem 1rem; }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 20px; font-weight: 500; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 10px; }
+    .live-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--success);
+      display: none; flex-shrink: 0;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    .live-dot.on { display: inline-block; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+    .card { background: var(--bg); border: 0.5px solid var(--border); border-radius: var(--rl); padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
+    .label { font-size: 13px; color: var(--text2); margin-bottom: 6px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    input[type="text"] {
+      flex: 1; min-width: 140px; height: 36px; padding: 0 10px; font-size: 13px;
+      font-family: var(--font); background: var(--bg2);
+      border: 0.5px solid var(--border2); border-radius: var(--r);
+      color: var(--text); outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(55,138,221,0.15); }
+    button {
+      height: 36px; padding: 0 14px; font-size: 13px; font-family: var(--font);
+      background: transparent; border: 0.5px solid var(--border2); border-radius: var(--r);
+      color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    }
+    button:hover { background: var(--bg2); }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
+    .meta-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    #saved-badge { font-size: 12px; color: var(--success); display: none; align-items: center; gap: 4px; }
+    #saved-badge i { font-size: 14px; }
+    #clear-btn { height: 28px; padding: 0 10px; font-size: 12px; color: var(--text2); border-color: var(--border); display: none; }
+    .hint { font-size: 12px; color: var(--text2); margin-top: 8px; line-height: 1.6; }
+    .hint code { background: var(--bg2); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+    #error-msg { font-size: 13px; color: var(--danger); margin-top: 8px; display: none; }
+    #status { font-size: 13px; color: var(--text2); padding: 3rem 0; text-align: center; }
+
+    /* countdown bar */
+    #countdown-wrap { display: none; align-items: center; gap: 10px; margin-bottom: 1rem; font-size: 12px; color: var(--text2); }
+    #countdown-wrap.on { display: flex; }
+    #countdown-bar-bg { flex: 1; height: 3px; background: var(--border); border-radius: 2px; overflow: hidden; }
+    #countdown-bar { height: 100%; background: var(--accent); border-radius: 2px; width: 100%; transition: width 1s linear; }
+    #countdown-label { min-width: 130px; text-align: right; }
+
+    #viewer { display: none; }
+    #main-img-wrap {
+      background: var(--bg2); border: 0.5px solid var(--border);
+      border-radius: var(--rl); display: flex; align-items: center;
+      justify-content: center; min-height: 320px; margin-bottom: 1rem; overflow: hidden;
+      position: relative;
+    }
+    #main-img { max-width: 100%; max-height: 520px; display: block; border-radius: var(--r); }
+    #new-badge {
+      position: absolute; top: 12px; right: 12px;
+      background: var(--success); color: #fff;
+      font-size: 11px; font-weight: 500; padding: 3px 10px;
+      border-radius: 20px; display: none;
+      animation: fadein 0.4s ease;
+    }
+    @keyframes fadein { from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:translateY(0)} }
+    #nav-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
+    #img-info { text-align: center; }
+    #display-time { font-size: 14px; font-weight: 500; }
+    #display-index { font-size: 12px; color: var(--text2); margin-top: 2px; }
+    .thumb-label { font-size: 13px; color: var(--text2); margin-bottom: 8px; }
+    #thumb-grid { display: flex; gap: 8px; flex-wrap: wrap; }
+    .thumb {
+      width: 64px; height: 64px; border-radius: var(--r);
+      border: 2px solid transparent; object-fit: cover; cursor: pointer;
+      background: var(--bg2); transition: border-color 0.15s;
+    }
+    .thumb:hover { border-color: var(--border2); }
+    .thumb.active { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>
+    <i class="ti ti-photo" aria-hidden="true"></i>
+    Image Viewer — ESP32 Daily Camera
+    <span class="live-dot" id="live-dot" title="กำลังตรวจสอบรูปใหม่วันละครั้ง"></span>
+  </h1>
+
+  <div class="card">
+    <p class="label">ตั้งค่า Cloudinary</p>
+    <div class="row">
+      <input type="text" id="cloud-name" placeholder="Cloud name เช่น wwgvkgmd" />
+      <input type="text" id="folder-name" placeholder="โฟลเดอร์ เช่น esp32_daily" />
+      <button onclick="loadGallery()"><i class="ti ti-refresh" aria-hidden="true"></i> โหลด</button>
+    </div>
+    <div class="meta-row">
+      <div id="saved-badge"><i class="ti ti-device-floppy" aria-hidden="true"></i> จำการตั้งค่านี้ไว้แล้ว</div>
+      <button id="clear-btn" onclick="clearSaved()"><i class="ti ti-x" aria-hidden="true"></i> ลบการตั้งค่าที่บันทึก</button>
+    </div>
+    <p class="hint">
+      ดึงรูปจาก URL รูปแบบ <code>https://res.cloudinary.com/&lt;cloud&gt;/image/upload/&lt;โฟลเดอร์&gt;/YYYY-MM-DD.jpg</code><br>
+      ตรงกับชื่อไฟล์ที่ ESP32 อัปโหลดขึ้นทุกวัน (public_id: <code>esp32_daily/วันที่</code>)
+    </p>
+    <p id="error-msg"></p>
+  </div>
+
+  <div id="countdown-wrap">
+    <span id="countdown-label">ตรวจรูปใหม่ในอีก 24 ชม.</span>
+    <div id="countdown-bar-bg"><div id="countdown-bar"></div></div>
+    <button id="refresh-now-btn" onclick="refreshNow()" style="height:28px;padding:0 10px;font-size:12px;">
+      <i class="ti ti-refresh" aria-hidden="true"></i> ตรวจเดี๋ยวนี้
+    </button>
+  </div>
+
+  <div id="status">กรอก Cloud name แล้วกด โหลด เพื่อแสดงรูปภาพ</div>
+
+  <div id="viewer">
+    <div class="card" style="padding:0;overflow:hidden;margin-bottom:1rem;">
+      <div id="main-img-wrap">
+        <img id="main-img" src="" alt="รูปภาพที่เลือก" />
+        <div id="new-badge">รูปใหม่วันนี้!</div>
+      </div>
+    </div>
+    <div id="nav-bar">
+      <button id="prev-btn" onclick="navigate(-1)"><i class="ti ti-arrow-left" aria-hidden="true"></i> ก่อนหน้า</button>
+      <div id="img-info">
+        <div id="display-time">—</div>
+        <div id="display-index">—</div>
+      </div>
+      <button id="next-btn" onclick="navigate(1)">ถัดไป <i class="ti ti-arrow-right" aria-hidden="true"></i></button>
+    </div>
+    <div class="card">
+      <p class="thumb-label">ประวัติรูปภาพย้อนหลัง (ล่าสุดก่อน)</p>
+      <div id="thumb-grid"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const CLOUD_KEY = 'esp32_viewer_cloud';
+const FOLDER_KEY = 'esp32_viewer_folder';
+const REFRESH_SEC = 86400; // เช็ครูปวันนี้วันละครั้ง (24 ชม.) แทนเดิมที่เช็คทุก 20 วินาที
+const SCAN_DAYS = 30;      // สแกนย้อนหลังกี่วันตอนโหลดครั้งแรก
+
+let rows = [], current = 0;
+let countdownTimer = null, countdownLeft = REFRESH_SEC;
+let cfg = { cloud: '', folder: '' };
+
+window.addEventListener('DOMContentLoaded', () => {
+  const savedCloud = localStorage.getItem(CLOUD_KEY);
+  const savedFolder = localStorage.getItem(FOLDER_KEY);
+  if (savedCloud) {
+    document.getElementById('cloud-name').value = savedCloud;
+    document.getElementById('folder-name').value = savedFolder || 'esp32_daily';
+    showSavedUI(true);
+    loadGallery();
+  } else {
+    document.getElementById('folder-name').value = 'esp32_daily';
+  }
+});
+
+function showSavedUI(show) {
+  document.getElementById('saved-badge').style.display = show ? 'flex' : 'none';
+  document.getElementById('clear-btn').style.display = show ? 'flex' : 'none';
+}
+
+function clearSaved() {
+  localStorage.removeItem(CLOUD_KEY);
+  localStorage.removeItem(FOLDER_KEY);
+  document.getElementById('cloud-name').value = '';
+  showSavedUI(false);
+  stopAutoRefresh();
+  document.getElementById('viewer').style.display = 'none';
+  document.getElementById('status').style.display = 'block';
+  document.getElementById('status').textContent = 'กรอก Cloud name แล้วกด โหลด เพื่อแสดงรูปภาพ';
+}
+
+function formatDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function buildUrl(dateStr, bust) {
+  const base = `https://res.cloudinary.com/${cfg.cloud}/image/upload/${cfg.folder}/${dateStr}.jpg`;
+  return bust ? ${base}?t=${Date.now()} : base;
+}
